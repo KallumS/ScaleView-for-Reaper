@@ -124,6 +124,7 @@ end
 
 -- The label under the circles is the last string drawn.
 local function label()
+  for _ = 1, 3 do step() end   -- the name waits for the notes to settle
   -- force a redraw even when nothing changed, so the label can always be read
   gfx.w = gfx.w == 200 and 201 or 200
   frame()
@@ -1363,6 +1364,85 @@ do
   if seen < 72 then fail("the edge check saw " .. seen .. " circles, expected 72") end
   if #faint > 0 then fail("circles under 3:1 on the background: " .. table.concat(faint, ", ")) end
   print("every circle's edge is 3:1 or more on the background")
+end
+
+--[[  3g) A draw that nothing else settles goes to the root nearest above the
+    key's own, counting up from it (decision 0015), so a chord and its key moved
+    together keep the same reading. It went by pitch class from C, so they did
+    not. And the 1st, 3rd and 5th degrees are the scale's own by letter: a
+    five-note scale's third note is not its third (0016). ]]
+print("a draw follows the key, and a short scale's degrees are its own:")
+chooseScale("C Major")
+expect({51, 53, 57, 59}, "F7b5/D#", "a dead draw, F7b5 or B7b5")
+chooseScale("Db Major")
+expect({52, 54, 58, 60}, "Gb7b5/E", "the same chord in the next key up, was C7b5/E")
+chooseScale("C Major Pentatonic")
+expect({59, 62, 67, 79}, "G", "its fifth is G, the fourth note of five")
+expect({60, 64, 69, 81}, "Amin/C", "and A is its sixth")
+chooseScale("C Minor Pentatonic")
+expect({55, 58, 63, 75}, "Eb", "its third is Eb")
+expect({57, 60, 65, 77}, "F/A", "and F its fourth")
+chooseScale("C Major Blues")
+expect({55, 59, 64, 76}, "Emin", "its third is E")
+expect({55, 58, 63, 75}, "Eb/G", "Eb is the blue note beside it")
+chooseScale("C Minor Blues")
+expect({59, 62, 67, 79}, "G", "its fifth is G, not the flat fifth")
+expect({57, 60, 65, 77}, "F/A", "and F its fourth")
+chooseScale("Clear Scale")
+
+--[[  The sustain pedal, channels, and the name waiting for the notes to
+    settle (decision 0017). ]]
+do
+  print("the sustain pedal, channels and settling:")
+  local function send(status, channel, first, second)
+    pushEvent(string.char(status + channel - 1, first, second))
+  end
+  local function want(got, name, why)
+    if got ~= name then fail(why .. ": '" .. tostring(got) .. "', expected '" .. name .. "'")
+    else print("  " .. why .. ": " .. got) end
+  end
+  local none = play({})
+
+  send(0xB0, 1, 64, 127)
+  for _, n in ipairs({60, 64, 67}) do noteOn(n) end
+  for _, n in ipairs({67, 64, 60}) do noteOff(n) end
+  want(label(), "C", "keys let go with the pedal down are still named")
+  send(0xB0, 1, 64, 0)
+  want(label(), none, "until the pedal lifts")
+  send(0xB0, 1, 64, 63) noteOn(60) noteOff(60)
+  want(label(), none, "63 is up")
+
+  for _, n in ipairs({60, 64, 67}) do noteOn(n) end
+  send(0x90, 2, 60, 100) noteOff(60)
+  want(label(), "C", "one channel letting go leaves the other's note")
+  send(0xB0, 2, 123, 0)
+  want(label(), "Emin(no5)", "a panic clears its own channel only")
+  allNotesOff()
+  label()
+
+  local seen = {}
+  local function look()
+    gfx.w = gfx.w == 200 and 201 or 200
+    frame()
+    if texts[#texts] ~= seen[#seen] then seen[#seen + 1] = texts[#texts] end
+  end
+  look()
+  for _, n in ipairs({60, 64, 67, 71}) do noteOn(n) look() end
+  for _ = 1, 5 do look() end
+  local shown = table.concat(seen, ", ")
+  want(seen[#seen], "Cmaj7", "a rolled chord ends on its name")
+  if #seen > 3 then fail("a rolled chord flashed names on the way: " .. shown)
+  else print("  names shown while rolling four notes over 130 ms: " .. shown) end
+
+  -- Landing within a frame or two of each other, as a played chord does.
+  allNotesOff() label()
+  seen = {}
+  look()
+  noteOn(60) noteOn(64) look() noteOn(67) noteOn(71) look()
+  for _ = 1, 4 do look() end
+  shown = table.concat(seen, ", ")
+  want(shown, none .. ", Cmaj7", "a chord whose fingers land apart shows only itself")
+  allNotesOff() label()
 end
 
 if failures > 0 then print(failures .. " FAILURE(S)") os.exit(1) end

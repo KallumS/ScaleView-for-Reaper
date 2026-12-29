@@ -207,6 +207,11 @@ the slash comes off. Play E G C with another C on top and you get `C`, not
 inverted. The key decides which notes qualify, so F A D with a second D is
 `Dmin/F` in C major and `Dmin` in D minor.
 
+The chord follows what is sounding, not only the keys that are down: hold the
+sustain pedal and a chord stays named, and its notes ringed, until the pedal
+lifts. The name waits a twentieth of a second for your fingers to land, so a
+chord is not misnamed on the way down. The rings appear at once.
+
 The practical difference, measured over every three-, four- and five-note
 voicing in every bass position - 6,600 in all:
 
@@ -276,7 +281,8 @@ The scale you have chosen is used, but only to settle a draw. Where two
 readings come out at exactly the same cost, a root that is a degree of the
 scale wins, and then a reading whose notes sit in it. After the key, a reading
 that needs no slash beats one that does - C D G Bb over C is `C7sus2`, not
-`GminAdd11/C`.
+`GminAdd11/C`. If nothing settles it, the first root counting up from the key's
+own wins, so the same chord reads the same way in every key.
 
 It is deliberately no stronger than that. A chord from outside the key is
 named for what it is rather than bent to fit - play F# A# C# with C major

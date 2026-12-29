@@ -30,7 +30,7 @@
  *                 Press S or Return for the scale list, O for the options,
  *                 D to dock/undock, Esc or the window close box to exit.
  * Author:         kallums
- * Version:        1.3.0
+ * Version:        1.4.0
  * Provides:       [main] .
 --]]
 
@@ -564,14 +564,24 @@ local names  = {}    -- names[pitchClass] = how to spell it in the current key
 
 local keyUsesFlats = false -- whether the selected key spells its notes as flats
 
-local held      = {} -- held[midiNote] = true while the note is being played
-local heldCount = 0
---[[  Bumped whenever the held set changes at all. The chord name is not the
-    only thing on the icon that follows the notes - every held note is ringed -
-    and a note can come or go without the name moving, so the name cannot be
-    what decides whether to redraw. ]]
-local heldVersion = 0
-local chordName = nil   -- what the held notes spell, or nil when nothing is held
+--[[  Which notes are sounding: the keys down, and the ones let go while their
+    channel's sustain pedal was held. Each channel is kept apart, so one part
+    letting a note go leaves another's sounding. `held` is all of them
+    together and is what the rings follow; `settled` is what `held` was once
+    the notes last came to rest, and is what the chord is named from
+    (decision 0017). ]]
+local channels  = {} -- channels[0..15] = {down = {}, sustained = {}, pedal = bool}
+local held      = {} -- held[midiNote] = true while the note is sounding
+local settled   = {} -- the same, once the notes stopped changing
+--[[  Fingers never land together, and never lift together either, so naming
+    every set of notes on the way flashes chords nobody played: C E G B passes
+    through Cmaj(no5) and C. The name waits until the notes have been still
+    this long, or this long since they began to change, so a run or a trill is
+    still named as it goes. The rings do not wait. ]]
+local SETTLE_SECONDS  = 0.050
+local LONGEST_SECONDS = 0.150
+local notesBegan, notesChanged = nil, nil   -- time_precise(), nil when at rest
+local chordName = nil   -- what the settled notes spell, or nil when nothing is sounding
 
 -- Declared here because the project watcher renames the chord when the key
 -- changes, and it is defined above the chord reader it has to call.
@@ -807,7 +817,7 @@ local function followProjectChange()
 
   state.root, state.scale = root, scale
   refreshActive()
-  if heldCount > 0 then chordName = detectChord() end
+  chordName = detectChord()
   return true
 end
 
@@ -898,7 +908,7 @@ end
 local function heldPitchClasses()
   local classes, bass, voices = {}, nil, {}
 
-  for note in pairs(held) do
+  for note in pairs(settled) do
     local pc = note % 12
     classes[pc] = true
     voices[pc]  = (voices[pc] or 0) + 1   -- how many octaves it is sounding in
@@ -911,18 +921,22 @@ end
 --[[  The first, third and fifth degrees of the key.
 
     Taken from the selected scale itself rather than assumed to be a major
-    triad, so a minor key offers its own third and a five-note scale offers
-    whatever its third and fifth degrees are. With no scale selected the
+    triad, so a minor key offers its own third. They are found by letter - two
+    and four letters above the root - because a five-note scale leaves letters
+    out, and its third note is not its third. Where a scale has two notes on
+    one letter (the blues scales, half-whole), the later is the degree and the
+    earlier the blue note beside it. With no scale selected the
     assumed key supplies them, exactly as it supplies the draws, so choosing
     C Major from the menu still gives identical names. ]]
 local function tonicDegrees()
   if not (state.root and state.scale) then return ASSUMED_TONIC end
 
-  local degrees   = {}
-  local rootPc    = rootPitch(ROOTS[state.root])
-  local intervals = SCALES[state.scale].intervals
-  for _, degree in ipairs({1, 3, 5}) do
-    if intervals[degree] then degrees[(rootPc + intervals[degree]) % 12] = true end
+  local scale, byLetter = SCALES[state.scale], {}
+  for i, letter in ipairs(scale.letters) do byLetter[letter] = scale.intervals[i] end
+
+  local degrees, rootPc = {}, rootPitch(ROOTS[state.root])
+  for _, letter in ipairs({0, 2, 4}) do
+    if byLetter[letter] then degrees[(rootPc + byLetter[letter]) % 12] = true end
   end
   return degrees
 end
@@ -1022,8 +1036,14 @@ function detectChord()
   -- Past a certain thickness there is no chord left to find, only a cluster.
   if count > 7 then return spellOut() end
 
+  --[[  Counted up from the key's root rather than from C, so that a draw
+      nothing below settles goes the same way when a chord and its key are
+      moved together. With no scale selected that root is C. ]]
+  local home = (state.root and state.scale) and rootPitch(ROOTS[state.root]) or 0
+
   local best
-  for root = 0, 11 do
+  for step = 0, 11 do
+    local root = (home + step) % 12
     if classes[root] then
       local has = {}
       for pc = 0, 11 do
@@ -1086,22 +1106,58 @@ local function applyEvent(message)
   local note     = message:byte(2)
   local velocity = message:byte(3)
 
-  if command == 0x90 and velocity > 0 then
-    if not held[note] then
-      held[note] = true
-      heldCount = heldCount + 1
-      heldVersion = heldVersion + 1
-    end
-  elseif command == 0x80 or (command == 0x90 and velocity == 0) then
-    if held[note] then
-      held[note] = nil
-      heldCount = heldCount - 1
-      heldVersion = heldVersion + 1
-    end
-  elseif command == 0xB0 and (note == 120 or note == 123) then
-    if heldCount > 0 then heldVersion = heldVersion + 1 end
-    held, heldCount = {}, 0       -- all sound off / all notes off
+  local index   = status & 0x0F
+  local channel = channels[index]
+  if not channel then
+    channel = {down = {}, sustained = {}, pedal = false}
+    channels[index] = channel
   end
+
+  if command == 0x90 and velocity > 0 then
+    channel.down[note] = true
+  elseif command == 0x80 or command == 0x90 then
+    if channel.pedal and channel.down[note] then channel.sustained[note] = true end
+    channel.down[note] = nil
+  elseif command == 0xB0 then
+    if note == 64 or note == 121 then       -- the pedal / reset all controllers
+      channel.pedal = note == 64 and velocity >= 64
+      if not channel.pedal then channel.sustained = {} end
+    elseif note == 120 or note == 123 then
+      channels[index] = nil                 -- all sound off / all notes off
+    end
+  end
+end
+
+-- Gathers every channel into `held`. True when that changed it.
+local function gatherHeld()
+  local now = {}
+  for _, channel in pairs(channels) do
+    for note in pairs(channel.down)      do now[note] = true end
+    for note in pairs(channel.sustained) do now[note] = true end
+  end
+
+  local changed = false
+  for note in pairs(now)  do if not held[note] then changed = true end end
+  for note in pairs(held) do if not now[note]  then changed = true end end
+  held = now
+  return changed
+end
+
+-- Renames the chord if the notes have come to rest. True when the name moved.
+local function settleChord()
+  if not notesChanged then return false end
+
+  local now = reaper.time_precise()
+  if now - notesChanged < SETTLE_SECONDS and now - notesBegan < LONGEST_SECONDS then
+    return false
+  end
+
+  notesBegan, notesChanged = nil, nil
+  settled = held          -- gatherHeld makes a new table each time, so this keeps
+  local detected = detectChord()
+  if detected == chordName then return false end
+  chordName = detected
+  return true
 end
 
 local function pollMidiInput()
@@ -1125,20 +1181,20 @@ local function pollMidiInput()
     fresh[#fresh + 1] = message
   end
 
-  if #fresh == 0 then return false end
+  if #fresh == 0 then return settleChord() end
 
   -- The history runs newest first, so apply it backwards to keep note-ons and
   -- note-offs in the order they were played.
-  local wasVersion = heldVersion
   for i = #fresh, 1, -1 do applyEvent(fresh[i]) end
 
   lastEventSeq = newestSeq or lastEventSeq
 
-  local detected = heldCount > 0 and detectChord() or nil
-  if detected ~= chordName then
-    chordName = detected
-    return true
+  local notesMoved = gatherHeld()
+  if notesMoved then
+    notesChanged = reaper.time_precise()
+    notesBegan   = notesBegan or notesChanged
   end
+  local nameMoved = settleChord()
 
   --[[  A note can join or leave without the name moving: adding B to D E Ab
       is E7/D either way, because B is the fifth and a missing fifth is
@@ -1151,7 +1207,7 @@ local function pollMidiInput()
       thing that forces one. The suite missed it because its `label()` helper
       toggles gfx.w to force a redraw, so every assertion was reading a frame
       the test itself had asked for. ]]
-  return heldVersion ~= wasVersion
+  return notesMoved or nameMoved
 end
 
 ------------------------------------------------------------------------------
@@ -1299,7 +1355,7 @@ local function selectScale(root, scaleIdx)
   saveProjectScale()
   -- The chord is spelled for the key, so it has to be renamed when the key
   -- changes: the same notes read Gb in one key and F# in another.
-  if heldCount > 0 then chordName = detectChord() end
+  chordName = detectChord()
   saveState()
   needRedraw = true
 end
@@ -1369,7 +1425,7 @@ local function optionsMenu(atX, atY)
   addItem(menu, "Simplify Note Names", function()
     state.simpleNames = not state.simpleNames
     -- The chord is spelled from the note names, so it has to be renamed too.
-    if heldCount > 0 then chordName = detectChord() end
+    chordName = detectChord()
     saveState()
     needRedraw = true
   end, {checked = state.simpleNames})
