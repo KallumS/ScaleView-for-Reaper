@@ -48,6 +48,9 @@ Commits  - where it landed
 | [0015](0015-a-dead-draw-counts-up-from-the-keys-root.md) | A dead draw counts up from the key's root | Accepted |
 | [0016](0016-a-scales-degrees-are-found-by-letter.md) | A scale's 3rd and 5th are found by letter | Accepted |
 | [0017](0017-name-what-sounds-once-it-settles.md) | Name what is sounding, once it settles | Accepted |
+| [0018](0018-notes-belong-to-a-device-and-lost-input-is-noticed.md) | Notes belong to a device, and lost input is noticed | Accepted |
+| [0019](0019-literal-inversions-are-an-option.md) | Literal inversions are an option | Accepted |
+| [0020](0020-the-copies-share-their-cases.md) | The copies share their cases | Accepted |
 
 Records 0001 to 0007 were taken before they were written down; the dates and
 commits are when each landed in the code, not when this file was created.

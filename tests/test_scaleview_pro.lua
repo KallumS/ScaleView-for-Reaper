@@ -16,9 +16,9 @@ local clickLabel, menuOpened, lastMenuStr = nil, nil, nil
 -- MIDI input history, newest first.
 local history, sequence = {}, 0
 
-local function pushEvent (message)
+local function pushEvent (message, device)
   sequence = sequence + 1
-  table.insert (history, 1, { seq = sequence, msg = message })
+  table.insert (history, 1, { seq = sequence, msg = message, device = device })
 end
 
 local function noteOn  (note, velocity) pushEvent (string.char (0x90, note, velocity or 100)) end
@@ -50,7 +50,7 @@ reaper = {
   MIDI_GetRecentInputEvent = function(index)
     local event = history[index + 1]
     if not event then return 0, "", 0, 0, -1, 0 end
-    return event.seq, event.msg, -100, 0, -1, 0
+    return event.seq, event.msg, -100, event.device or 0, -1, 0
   end,
 }
 
@@ -979,7 +979,7 @@ print("per-project scale:")
 reaper.MIDI_GetRecentInputEvent = function(index)
   local event = history[index + 1]
   if not event then return 0, "", 0, 0, -1, 0 end
-  return event.seq, event.msg, -100, 0, -1, 0
+  return event.seq, event.msg, -100, event.device or 0, -1, 0
 end
 history, sequence = {}, 0
 
@@ -1444,6 +1444,128 @@ do
   want(shown, none .. ", Cmaj7", "a chord whose fingers land apart shows only itself")
   allNotesOff() label()
 end
+
+-- 0018 and 0019: devices, a history that loses events, input that comes and
+-- goes, the reset, and literal inversions.
+print("devices, lost history and lost input:")
+do
+  local C, E, G = string.char(0x90, 60, 100), string.char(0x90, 64, 100), string.char(0x90, 67, 100)
+  local function chord(device) pushEvent(C, device) pushEvent(E, device) pushEvent(G, device) end
+  local function want(got, name, why)
+    if got ~= name then
+      fail(why .. ": wanted " .. tostring(name) .. ", got " .. tostring(got))
+    else
+      print("  " .. why .. ": " .. tostring(name))
+    end
+  end
+  local function fresh()
+    history = {}
+    pushEvent(string.char(0xB0, 123, 0)) label()
+    ext, projectsOn = {}, false
+    dofile(SCRIPT)
+    for _ = 1, 12 do step() end
+  end
+  local none = "No scale selected"
+
+  fresh()
+  chord(0) label()
+  pushEvent(E, 1) label()
+  pushEvent(string.char(0x80, 64, 0), 1)
+  want(label(), "C", "a second keyboard letting go of E leaves the first's")
+  pushEvent(string.char(0xB0, 64, 127), 1)
+  for _, n in ipairs({60, 64, 67}) do pushEvent(string.char(0x80, n, 0), 0) end
+  want(label(), none, "and its pedal does not hold the first's notes")
+  chord(0x10000)             -- the same device, flagged as control only
+  label()
+  for _, n in ipairs({60, 64, 67}) do pushEvent(string.char(0x80, n, 0), 0) end
+  want(label(), none, "the control flag is not part of the device")
+
+  -- Only the newest `keep` events survive, as in a ring.
+  local function overwrite(keep)
+    for i = #history, keep + 1, -1 do history[i] = nil end
+  end
+
+  fresh()
+  chord() label()
+  for _, n in ipairs({60, 64, 67}) do pushEvent(string.char(0x80, n, 0)) end
+  for i = 1, 40 do pushEvent(string.char(0xE0, 0, i)) end
+  overwrite(20)
+  want(label(), none, "note-offs overwritten unread do not leave a chord stuck")
+
+  chord() label()
+  pushEvent(string.char(0x90, 71, 100))
+  overwrite(1)
+  want(label(), "Cmaj7", "old events going once they are read loses nothing")
+  history = {}
+  want(label(), "Cmaj7", "nor does an empty history")
+
+  for i = 1, 40 do pushEvent(string.char(0xE0, 0, i)) end
+  chord()
+  overwrite(20)
+  want(label(), "C", "what the history still holds is read again after a gap")
+
+  local read = reaper.MIDI_GetRecentInputEvent
+  reaper.MIDI_GetRecentInputEvent = function() error("gone") end
+  want(label(), "MIDI input unavailable", "losing the input shows the error, not the chord")
+  pushEvent(string.char(0x80, 64, 0))
+  reaper.MIDI_GetRecentInputEvent = read
+  for _ = 1, 40 do step() end
+  want(label(), "C5", "and when it is back, what is still held is named")
+
+  chooseOption("Reset Playing Notes")
+  want(label(), none, "Reset Playing Notes forgets them")
+  chord() label()
+  local getchar = gfx.getchar
+  gfx.getchar = function() return 114 end
+  step()
+  gfx.getchar = getchar
+  want(label(), none, "and so does R")
+
+  local function voicing(...)
+    pushEvent(string.char(0xB0, 123, 0))
+    for _, n in ipairs({...}) do pushEvent(string.char(0x90, n, 100)) end
+    return label()
+  end
+  want(voicing(52, 55, 60, 72), "C", "E G C C is C")
+  chooseOption("Show Literal Inversions")
+  want(label(), "C/E", "and C/E with literal inversions, at once")
+  want(voicing(48, 52, 55, 60), "C", "which leaves root position alone")
+  want(voicing(52, 55, 60), "C/E", "and an inversion with nothing doubled")
+  dofile(SCRIPT)
+  for _ = 1, 12 do step() end
+  want(voicing(52, 55, 60, 72), "C/E", "the setting survives a restart")
+  chooseOption("Show Literal Inversions")
+  want(label(), "C", "and turns off again")
+  pushEvent(string.char(0xB0, 123, 0)) label()
+end
+
+-- 0020: the names every copy of the chord reader has to give.
+print("the shared cases:")
+do
+  ext, projectsOn = {}, false
+  dofile(SCRIPT)
+  for _ = 1, 12 do step() end
+  local count, wrong, scale = 0, 0, "-"
+  for line in io.lines(HERE .. "/chord_cases.tsv") do
+    local key, notes, name = line:match("^([^#\t][^\t]*)\t([^\t]*)\t(.*)$")
+    if key then
+      if key ~= scale then chooseScale(key) scale = key end
+      history = {}
+      pushEvent(string.char(0xB0, 123, 0))
+      for n in notes:gmatch("%d+") do pushEvent(string.char(0x90, tonumber(n), 100)) end
+      local got = label()
+      count = count + 1
+      if got ~= name then
+        wrong = wrong + 1
+        if wrong <= 5 then fail(key .. ", " .. notes .. ": wanted " .. name .. ", got " .. tostring(got)) end
+      end
+    end
+  end
+  if count < 5000 then fail("only " .. count .. " shared cases were read") end
+  if wrong > 5 then fail("and " .. wrong - 5 .. " more shared cases") end
+  if wrong == 0 then print("  all " .. count .. " read as they should") end
+end
+
 
 if failures > 0 then print(failures .. " FAILURE(S)") os.exit(1) end
 print("PASS")

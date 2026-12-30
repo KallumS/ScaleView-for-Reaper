@@ -68,6 +68,7 @@ Copy whichever script you want (or both) anywhere, then in REAPER:
 | `S` or `Return` | Scale list, from the keyboard |
 | `O` | Display options, from the keyboard |
 | `D` | Dock / undock the window |
+| `R` | Reset playing notes - forget what is held, should a note ever stick |
 | `Esc` or the close box | Quit |
 
 ### Display options
@@ -79,7 +80,9 @@ Clicking the icon clear of the circles opens:
 | Choose a Random Scale | Picks a scale at random, for when you can't decide - never the one already showing |
 | Show Note Names | Draws the note name inside each circle |
 | Simplify Note Names | Turns off key-aware spelling and names every note like a piano key |
+| Show Literal Inversions | Names the lowest note as the bass every time, so E G C C is `C/E` rather than `C`. Off by default |
 | Highlight Colour | Teal (default), Orange, Light Green, Light Blue, Light Pink or White. None of them is the colour of the ring around a note being played (`#FFF200`), because a highlight of that would swallow it |
+| Reset Playing Notes | Forgets every note being held, should one ever stick |
 | Dock Window | Dock or undock the icon |
 | Close | Quit |
 
@@ -205,7 +208,8 @@ third or fifth degree of the selected key, the chord reads as root position and
 the slash comes off. Play E G C with another C on top and you get `C`, not
 `C/E` - doubling the root is how a chord gets voiced around it rather than
 inverted. The key decides which notes qualify, so F A D with a second D is
-`Dmin/F` in C major and `Dmin` in D minor.
+`Dmin/F` in C major and `Dmin` in D minor. **Show Literal Inversions** turns the
+exception off, for hearing and learning inversions as they are played.
 
 The chord follows what is sounding, not only the keys that are down: hold the
 sustain pedal and a chord stays named, and its notes ringed, until the pedal
@@ -307,13 +311,17 @@ Notes come from REAPER's global MIDI input history
 
 - It shows what you play on a controller, anywhere in REAPER, with no track
   or FX setup - just run the script.
+- Each controller is kept apart, channel by channel, so letting go of a note on
+  one leaves the same note held on another.
 - It does **not** see MIDI items playing back, and it is not per-track. Making
   it follow playback would need a small JSFX on the track feeding the script,
   which is a change to where the notes come from and nothing else.
 
 If REAPER's input history cannot be read at all, the label says `MIDI input
-unavailable` rather than failing - the script will not throw inside its own
-defer loop.
+unavailable` rather than failing, the notes are cleared, and it looks again
+every second. If a flood of MIDI ever pushes events out of the history before
+they are read, the script notices and starts again from what is left, so a note
+is not left stuck; one held since before then needs playing again.
 
 
 ### Spelling that follows the key
@@ -422,7 +430,7 @@ extension offers both a global and a per-project one.
 
 `tests/` runs the scripts headlessly against a mock of REAPER's `gfx` and
 `reaper` APIs, clicking menu entries by label and reading back which circles
-were drawn lit. Neither needs REAPER, and both finish in under a second:
+were drawn lit. Neither needs REAPER, and both finish in a few seconds:
 
 ```
 lua5.4 tests/test_scaleview_pro.lua
@@ -450,7 +458,8 @@ triads and sevenths, inversions and slash chords, the C6/Amin7 ambiguity in all
 three bass positions, the chords a table could not name, note-offs and
 all-notes-off, that re-polling never applies an event twice, and that a missing
 or misbehaving input API degrades to `MIDI input unavailable` instead of
-throwing. It covers the key-aware spellings and the chord-symbol fallback for
+throwing and recovers. It also reads `tests/chord_cases.tsv`, 5,504 names the
+plugin's suite has to give as well. It covers the key-aware spellings and the chord-symbol fallback for
 double accidentals, and that simplifying renames notes without changing which
 chords are found.
 

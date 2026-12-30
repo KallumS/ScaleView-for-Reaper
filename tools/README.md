@@ -1,6 +1,6 @@
 # How the chord naming is measured
 
-Ten small tools, kept because the measurements in `CLAUDE.md` are worth being
+Eleven small tools, kept because the measurements in `CLAUDE.md` are worth being
 able to repeat. None of them is needed to *use* ScaleView; they exist to check
 it.
 
@@ -23,6 +23,11 @@ printf '60 64 67\n60 63 67 70\n' | lua5.4 tools/runner.lua "reascripts/ScaleView
 ```
 
 A second argument selects a scale from the menu first, e.g. `"Gb Major"`.
+
+## `chord_cases.py` — the names every copy has to give
+
+Writes `tests/chord_cases.tsv` from the script, for this suite and the plugin's
+(decision 0020). Run it only after a change of naming you mean.
 
 ## `check_symbol.py` — read a chord symbol back into notes
 

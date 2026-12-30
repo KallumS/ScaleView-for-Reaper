@@ -28,7 +28,8 @@
  *                 a random scale and display options. Either mouse button
  *                 does the same thing.
  *                 Press S or Return for the scale list, O for the options,
- *                 D to dock/undock, Esc or the window close box to exit.
+ *                 D to dock/undock, R to forget the notes being held if one
+ *                 is ever stuck, Esc or the window close box to exit.
  * Author:         kallums
  * Version:        1.4.0
  * Provides:       [main] .
@@ -556,6 +557,7 @@ local state = {
   scale     = nil,   -- index into SCALES, or nil
   showNames = true,  -- draw note names inside the circles
   simpleNames = false, -- name notes as piano keys rather than for the key
+  literalInversions = false, -- the lowest note is always the bass (decision 0019)
   highlight = 1,     -- index into HIGHLIGHTS
 }
 
@@ -565,12 +567,13 @@ local names  = {}    -- names[pitchClass] = how to spell it in the current key
 local keyUsesFlats = false -- whether the selected key spells its notes as flats
 
 --[[  Which notes are sounding: the keys down, and the ones let go while their
-    channel's sustain pedal was held. Each channel is kept apart, so one part
-    letting a note go leaves another's sounding. `held` is all of them
+    channel's sustain pedal was held. Each channel of each MIDI device is kept
+    apart, so one part, or one keyboard, letting a note go leaves another's
+    sounding (decision 0018). `held` is all of them
     together and is what the rings follow; `settled` is what `held` was once
     the notes last came to rest, and is what the chord is named from
     (decision 0017). ]]
-local channels  = {} -- channels[0..15] = {down = {}, sustained = {}, pedal = bool}
+local channels  = {} -- channels[device * 16 + channel] = {down = {}, sustained = {}, pedal = bool}
 local held      = {} -- held[midiNote] = true while the note is sounding
 local settled   = {} -- the same, once the notes stopped changing
 --[[  Fingers never land together, and never lift together either, so naming
@@ -603,7 +606,9 @@ local ASSUMED_KEY = {[0] = true, [2] = true, [4] = true, [5] = true,
 -- rule below. Change the assumed key and this has to change with it.
 local ASSUMED_TONIC = {[0] = true, [4] = true, [7] = true}
 local lastEventSeq = nil -- newest input event already applied
-local midiFailed = false -- set if the input history cannot be read at all
+local midiFailed = false -- set while the input history cannot be read at all
+local midiRetryAt = 0    -- time_precise() when to try reading it again
+local MIDI_RETRY_SECONDS = 1
 
 local MOUSE_BUTTONS = 1 | 2 | 64   -- left, right, middle; the rest are modifiers
 
@@ -716,6 +721,7 @@ local function saveState()
   reaper.SetExtState(EXT_SECTION, "scale", state.scale and SCALES[state.scale].name or "", true)
   reaper.SetExtState(EXT_SECTION, "shownames",   state.showNames and "1" or "0", true)
   reaper.SetExtState(EXT_SECTION, "simplenames", state.simpleNames and "1" or "0", true)
+  reaper.SetExtState(EXT_SECTION, "literalinversions", state.literalInversions and "1" or "0", true)
   reaper.SetExtState(EXT_SECTION, "highlight", HIGHLIGHTS[state.highlight].name, true)
 end
 
@@ -789,6 +795,7 @@ local function loadState()
   state.highlight = lookup(HIGHLIGHTS, getSetting("highlight")) or 1
   if getSetting("shownames") == "0" then state.showNames = false end
   if getSetting("simplenames") == "1" then state.simpleNames = true end
+  if getSetting("literalinversions") == "1" then state.literalInversions = true end
 
   -- A root without a scale, or the other way round, would light nothing.
   if not (state.root and state.scale) then state.root, state.scale = nil, nil end
@@ -957,9 +964,12 @@ end
 
     The cost model is untouched. The reading is still chosen with the lowest
     note as the bass, which is what the corpora measure; this decides how the
-    winner is written down. ]]
+    winner is written down.
+
+    "Show Literal Inversions" turns the exception off, and E G C C is C/E. ]]
 local function readAsRootPosition(root, bass, voices)
   if root == bass then return true end
+  if state.literalInversions then return false end
   if (voices[root] or 0) < 2 then return false end
   return tonicDegrees()[root] == true
 end
@@ -1087,18 +1097,20 @@ end
 -- MIDI_GetRecentInputEvent reads REAPER's global input history: idx 0 is the
 -- most recent event and must be asked for first, since it latches the list.
 -- Each event carries a sequence number, so walking back until we meet the one
--- we finished on last time gives exactly the events we have not seen yet.
+-- we finished on last time gives exactly the events we have not seen yet. It
+-- also carries the device it came from, in the low 16 bits of devIdx.
 ------------------------------------------------------------------------------
 
 --[[  Only a safety stop: the walk ends at the newest event already applied,
-    so a poll costs what has arrived since the last one and no more. It was 64,
+    so a poll costs what has arrived since the last one and no more. It is more
+    than REAPER keeps, which is 32,768 (7.86). It was 64,
     which a continuous stream of pitch bend or pressure - an MPE controller
     sends both for every finger - or the pause while a menu is open could
     exceed, and every event past it was dropped: a note-off among them left
     the note ringed until something else cleared it. ]]
-local MAX_EVENTS_PER_POLL = 16384
+local MAX_EVENTS_PER_POLL = 65536
 
-local function applyEvent(message)
+local function applyEvent(message, device)
   if #message < 3 then return end
 
   local status   = message:byte(1)
@@ -1106,7 +1118,7 @@ local function applyEvent(message)
   local note     = message:byte(2)
   local velocity = message:byte(3)
 
-  local index   = status & 0x0F
+  local index   = device * 16 + (status & 0x0F)
   local channel = channels[index]
   if not channel then
     channel = {down = {}, sustained = {}, pedal = false}
@@ -1160,32 +1172,64 @@ local function settleChord()
   return true
 end
 
-local function pollMidiInput()
-  if midiFailed then return false end
+--[[  Nothing is sounding, as far as the script knows. For a note left stuck,
+    and for when the input can no longer be read: a chord nobody can let go of
+    must not stay on screen. ]]
+local function forgetNotes()
+  channels, held, settled = {}, {}, {}
+  notesBegan, notesChanged, chordName = nil, nil, nil
+end
 
-  local fresh, newestSeq = {}, nil
+local function resetPlayingNotes()
+  forgetNotes()
+  needRedraw = true
+end
+
+local function pollMidiInput()
+  local wasFailing = midiFailed
+  if wasFailing and reaper.time_precise() < midiRetryAt then return false end
+
+  local fresh, newestSeq, oldestSeq, joined = {}, nil, nil, false
 
   for index = 0, MAX_EVENTS_PER_POLL - 1 do
-    local ok, sequence, message = pcall(reaper.MIDI_GetRecentInputEvent, index)
+    local ok, sequence, message, _, device =
+      pcall(reaper.MIDI_GetRecentInputEvent, index)
 
     if not ok or type(sequence) ~= "number" or type(message) ~= "string" then
       -- Either the API is missing or it does not return what we expect. Say
-      -- so once rather than throwing in the defer loop on every frame.
-      midiFailed = true
-      return false
+      -- so rather than throwing in the defer loop on every frame, and look
+      -- again now and then: reading from the start of the history once it is
+      -- back finds whatever is still held.
+      forgetNotes()
+      lastEventSeq = nil
+      midiFailed   = true
+      midiRetryAt  = reaper.time_precise() + MIDI_RETRY_SECONDS
+      return not wasFailing
     end
 
-    if sequence == 0 or sequence == lastEventSeq then break end
+    if sequence == lastEventSeq then joined = true end
+    if sequence == 0 or joined then break end
     if index == 0 then newestSeq = sequence end
+    oldestSeq = sequence
 
-    fresh[#fresh + 1] = message
+    fresh[#fresh + 1] = {message = message,
+                         device  = type(device) == "number" and device & 0xFFFF or 0}
   end
 
-  if #fresh == 0 then return settleChord() end
+  midiFailed = false
+  if #fresh == 0 then return settleChord() or wasFailing end
+
+  --[[  The history is finite, so events can be overwritten before they are
+      read. The walk then ends without meeting the last one applied, and the
+      numbers do not follow on from it. A note-off may be among what was lost,
+      so start again from what the history still holds. The numbers have to
+      disagree as well: a history that has merely dropped old events, all of
+      them read, has lost nothing. ]]
+  if lastEventSeq and not joined and oldestSeq ~= lastEventSeq + 1 then channels = {} end
 
   -- The history runs newest first, so apply it backwards to keep note-ons and
   -- note-offs in the order they were played.
-  for i = #fresh, 1, -1 do applyEvent(fresh[i]) end
+  for i = #fresh, 1, -1 do applyEvent(fresh[i].message, fresh[i].device) end
 
   lastEventSeq = newestSeq or lastEventSeq
 
@@ -1207,7 +1251,7 @@ local function pollMidiInput()
       thing that forces one. The suite missed it because its `label()` helper
       toggles gfx.w to force a redraw, so every assertion was reading a frame
       the test itself had asked for. ]]
-  return notesMoved or nameMoved
+  return notesMoved or nameMoved or wasFailing
 end
 
 ------------------------------------------------------------------------------
@@ -1430,6 +1474,13 @@ local function optionsMenu(atX, atY)
     needRedraw = true
   end, {checked = state.simpleNames})
 
+  addItem(menu, "Show Literal Inversions", function()
+    state.literalInversions = not state.literalInversions
+    chordName = detectChord()
+    saveState()
+    needRedraw = true
+  end, {checked = state.literalInversions})
+
   addSubmenu(menu, "Highlight Colour")
   for i, entry in ipairs(HIGHLIGHTS) do
     addItem(menu, entry.name, function()
@@ -1440,6 +1491,7 @@ local function optionsMenu(atX, atY)
   end
 
   addSeparator(menu)
+  addItem(menu, "Reset Playing Notes", resetPlayingNotes)
   addItem(menu, "Dock Window", toggleDock, {checked = isDocked()})
   addSeparator(menu)
   addItem(menu, "Close", function() gfx.quit() end)
@@ -1512,6 +1564,7 @@ local function handleKeys()
   local char = gfx.getchar()
   if char < 0 or char == 27 then return false end        -- window closed / Esc
   if char == 100 or char == 68 then toggleDock() end     -- d / D
+  if char == 114 or char == 82 then resetPlayingNotes() end  -- r / R
   local L = layout()
   local mx, my = L.originX + L.boxW / 2, L.labelY
   if char == 115 or char == 83 or char == 13 then        -- s / S / Return

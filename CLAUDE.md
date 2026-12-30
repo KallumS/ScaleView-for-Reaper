@@ -423,11 +423,16 @@ These cost real debugging time. Two of them contradict the documentation.
   and pressure stream continuously while keys are held (an MPE controller
   sends both per finger), and the defer loop does not run while a modal
   `gfx.showmenu` is open, so a note-off with 64 messages after it was lost and
-  the note stayed ringed. The bound is now 16,384, purely as a safety stop;
+  the note stayed ringed. The bound is now 65,536, purely as a safety stop;
   the suite proves it with a note-off behind 600 other messages. It reads the
   *global input history*: it sees a
   controller being played anywhere in REAPER, but NOT MIDI items playing back,
   and it is not per-track.
+  Measured in REAPER 7.86 (macOS) in December 2026: the history holds **32,768
+  events**, does not expire with time, and numbers them **consecutively**
+  (from 1073741825). `devIdx`'s low 16 bits are the device, 62 for the virtual
+  keyboard and `StuffMIDIMessage`; `0x10000` flags a control-only input. 0018
+  rests on all of this.
 - Settings are stored with `SetExtState`/`GetExtState` **by name, never by
   index**, so reordering a table cannot repoint a saved choice. Each script
   reads through a list of the sections it used under earlier names, and of any
@@ -1557,6 +1562,16 @@ counted from C until December 2026.
 **The name follows what is sounding, and waits for it to settle** (0017): the
 sustain pedal and each channel are tracked, the name waits 50 ms, the rings
 do not.
+
+**Notes belong to a device and a channel, and lost input is noticed** (0018).
+A gap in the history starts again from what it still holds; an unreadable
+input clears the notes and is retried each second. **Show Literal Inversions**
+(0019, off) turns `readAsRootPosition`'s exception off; every measurement here
+is with it off.
+
+**`tests/chord_cases.tsv` is what every copy must read** (0020). After a change
+of naming you mean: `python3 -I tools/chord_cases.py`, read the diff, and copy
+the file to the plugin's `Tests/`, whose suite fails until it is ported.
 
 **The selected scale only breaks a draw.** At equal cost a root that is a scale
 degree wins, then a reading whose notes sit in the scale, then **a reading that
