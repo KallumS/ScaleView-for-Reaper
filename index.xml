@@ -45,6 +45,10 @@
         <changelog><![CDATA[Chords are named by ScaleView's own reading again, not checked against Starting Blocks' chord list. That list held only complete chords, so a chord played with a note left out was often named on the wrong root: C D E G A B now reads Cmaj13 (was Amin11/C), C D Eb Bb Cmin9 (was A#add9Add11/C), C D Bb C7sus2 (was A#add9/C), C D Eb Gb A Cdim9 (was D7b9/C). A lone tritone reads out as two notes again.]]></changelog>
         <source main="main">https://raw.githubusercontent.com/KallumS/ScaleView-for-Reaper/f13f8a647073d9ddfb6dd68ed064819f64b7f556/reascripts/ScaleView%20Pro.lua</source>
       </version>
+      <version name="1.4.0" author="kallums" time="2026-12-31T12:00:00Z">
+        <changelog><![CDATA[Chord names follow the sound. Notes held by the sustain pedal stay ringed and named until the pedal lifts, and a name waits for the notes to settle (50 ms) before it changes, so a chord no longer flashes other names on the way. Two keyboards, or two MIDI channels, no longer clear each other's notes. If REAPER's input history overflows or the input cannot be read, the notes are cleared, so a chord is not left stuck; Reset Playing Notes in the options, or R, clears them by hand. A chord and its key moved together now always keep the same reading, and a doubled root reads rightly in the pentatonic and blues scales (B D G G in C major pentatonic is G, was G/B). New option, off by default: Show Literal Inversions always names the lowest note as the bass, so E G C C reads C/E.]]></changelog>
+        <source main="main">https://raw.githubusercontent.com/KallumS/ScaleView-for-Reaper/ec1c7f206090e75166d47a01c1ae73d09788e21c/reascripts/ScaleView%20Pro.lua</source>
+      </version>
       <metadata>
         <description><![CDATA[{\pard ScaleView Pro\par
 A 200x100 icon showing the twelve pitch classes as circles - five black keys over seven white - with the notes of the selected scale lit, the notes you play ringed, and the chord you are holding named underneath.\par
