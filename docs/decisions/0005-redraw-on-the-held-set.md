@@ -16,12 +16,13 @@ drawn, and nothing forced a frame until the window was resized.
 
 ## Decision
 
-A counter, `heldVersion`, is bumped on **every** change to the held set.
-`pollMidiInput` returns whether it moved. The chord name is not consulted.
+**Every** change to the held set asks for a redraw: `gatherHeld` says whether it
+moved and `pollMidiInput` returns it. The chord name is not consulted. (Until
+0017 a counter, `heldVersion`, did this.)
 
 ## Consequences
 
-- **Anything else drawn from the notes has to go through `heldVersion` too.**
+- **Anything else drawn from the notes has to go through `gatherHeld` too.**
   A future feature that reads the held set and draws from it will reintroduce
   this bug if it invents its own change detection.
 - The JUCE plugin never had the defect - its editor repaints on the held-note

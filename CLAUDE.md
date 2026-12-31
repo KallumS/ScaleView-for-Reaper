@@ -142,7 +142,7 @@ than a tidy-up:**
   standardising the lit circle onto `#FFF200` requires moving the ring
   somewhere else first, and the six-colour menu becomes vestigial.
 
-**What decides a redraw is the held set, not the chord name** (`heldVersion`).
+**What decides a redraw is the held set, not the chord name** (`gatherHeld`).
 Those are not the same thing: adding B to D E Ab leaves the name `E7/D`,
 because B is the fifth and a missing fifth is silent, so a poll that redrew
 only on a name change left that B unringed until something else forced a
@@ -150,7 +150,7 @@ frame. It reached REAPER as "B never lights up, then lights up when I resize
 the window and stays lit for seconds" - which is what redrawing on the name
 looks like from outside, since a resize is the other thing that forces one.
 The JUCE plugin never had this: its editor repaints on the held-note mask.
-Anything else that gets drawn from the notes has to go through `heldVersion`
+Anything else that gets drawn from the notes has to go through `gatherHeld`
 too.
 
 **Simple is now Pro minus the chord reader, and that is the only difference.**
@@ -423,11 +423,16 @@ These cost real debugging time. Two of them contradict the documentation.
   and pressure stream continuously while keys are held (an MPE controller
   sends both per finger), and the defer loop does not run while a modal
   `gfx.showmenu` is open, so a note-off with 64 messages after it was lost and
-  the note stayed ringed. The bound is now 16,384, purely as a safety stop;
+  the note stayed ringed. The bound is now 65,536, purely as a safety stop;
   the suite proves it with a note-off behind 600 other messages. It reads the
   *global input history*: it sees a
   controller being played anywhere in REAPER, but NOT MIDI items playing back,
   and it is not per-track.
+  Measured in REAPER 7.86 (macOS) in December 2026: the history holds **32,768
+  events**, does not expire with time, and numbers them **consecutively**
+  (from 1073741825). `devIdx`'s low 16 bits are the device, 62 for the virtual
+  keyboard and `StuffMIDIMessage`; `0x10000` flags a control-only input. 0018
+  rests on all of this.
 - Settings are stored with `SetExtState`/`GetExtState` **by name, never by
   index**, so reordering a table cannot repoint a saved choice. Each script
   reads through a list of the sections it used under earlier names, and of any
@@ -777,7 +782,8 @@ Three things keep it honest:
   selected scale rather than being assumed to be a major triad, so F A D D is
   `Dmin/F` in C major and `Dmin` in D minor. With no scale selected the assumed
   key supplies them - C, E and G, in `ASSUMED_TONIC`, which has to move if
-  `ASSUMED_KEY` ever does.
+  `ASSUMED_KEY` ever does. They are found **by letter**, not by place in the
+  scale's list, which is what makes them right in a five-note scale (0016).
 - **The cost model is untouched.** The reading is still chosen with the lowest
   note as the bass, which is what every figure below measured; the rule decides
   only how the winner is written down. The 17,688-voicing sweep is byte
@@ -1549,6 +1555,24 @@ every generated voicing has as many distinct pitch classes as notes, and the
 cheap sanity check is that a known shape transposes to itself - a dominant
 ninth should read C9, C#9, D9 and so on across the twelve.
 
+**A draw that nothing settles goes to the first root counting up from the
+key's own** (0015), so a chord and its key moved together keep one reading. It
+counted from C until December 2026.
+
+**The name follows what is sounding, and waits for it to settle** (0017): the
+sustain pedal and each channel are tracked, the name waits 50 ms, the rings
+do not.
+
+**Notes belong to a device and a channel, and lost input is noticed** (0018).
+A gap in the history starts again from what it still holds; an unreadable
+input clears the notes and is retried each second. **Show Literal Inversions**
+(0019, off) turns `readAsRootPosition`'s exception off; every measurement here
+is with it off.
+
+**`tests/chord_cases.tsv` is what every copy must read** (0020). After a change
+of naming you mean: `python3 -I tools/chord_cases.py`, read the diff, and copy
+the file to the plugin's `Tests/`, whose suite fails until it is ported.
+
 **The selected scale only breaks a draw.** At equal cost a root that is a scale
 degree wins, then a reading whose notes sit in the scale, then **a reading that
 needs no slash**, then the commoner quality. The slash step was added in
@@ -1749,6 +1773,16 @@ notes come from. Verified from the JSFX reference:
 - REAPER 7.79 as of this writing.
 
 ## Related
+
+**0015 and 0016 were ported on 29 December 2026** to the plugin, Kalibre
+(`Source/Core/ScaleModel.h` and its Midi Suggester engine), Midi Suggester,
+Midi Variator, Noterator, Miderator and Accurate-Notation-Scanner
+(`Source/Core/Chords.cpp`, a C++ port of its own). The plugin's file, the
+scanner's and both Lua libraries were diffed against Pro over 53,484 voicings:
+twelve keys for the first two, the seven whose scales they have for the Lua,
+no differences. The Lua libraries have only seven-note scales, so 0016 changes nothing in them. **Middaw
+is archived and was not changed.** 0017 is Pro's, the plugin's and Kalibre's;
+nothing else tracks live notes.
 
 **ScaleView Pro is the reference for every copy of the chord reader** - the
 user's instruction, October 2026, and the direction every port runs. Five

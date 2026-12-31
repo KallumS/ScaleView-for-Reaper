@@ -89,6 +89,7 @@ dofile(SCRIPT)
 local function step() now = now + 1 / 30 deferred() end
 local function frame() drawn, texts = {}, {} step() end
 local function label()
+  for _ = 1, 3 do step() end    -- the name waits for the notes to settle
   gfx.w = gfx.w == 200 and 201 or 200
   frame()
   return texts[#texts]
